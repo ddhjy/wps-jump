@@ -49,6 +49,14 @@
   .helper{margin-top:16px;font-size:14px;color:var(--faint)}
   .hint{display:none;margin-top:20px;padding:12px 14px;border-radius:10px;background:var(--warn-bg);color:var(--warn-fg);font-size:14px;line-height:1.6}
   .hint b{font-weight:600}
+  .auto{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;padding:10px 10px 10px 14px;
+    border:1px solid var(--bd);border-radius:10px;background:var(--side);font-size:14px;color:var(--muted);line-height:1.5}
+  .auto p{margin:0;flex:1;min-width:0}
+  .auto b{font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums}
+  .auto.off{padding-right:14px;color:var(--warn-fg);background:var(--warn-bg)}
+  .auto button{flex:none;height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--fg);
+    font-size:13px;font-family:inherit;cursor:pointer;transition:border-color .15s,color .15s}
+  .auto button:hover{border-color:var(--pri);color:var(--pri)}
   .side h2{font-size:15px;margin:0 0 20px;color:var(--muted);font-weight:600}
   .steps{list-style:none;margin:0;padding:0;counter-reset:s}
   .steps li{counter-increment:s;position:relative;padding-left:40px;margin-bottom:24px;font-size:16px}
@@ -79,6 +87,10 @@
     h1{font-size:22px}
     .actions{flex-direction:column}
     .btn{width:100%}
+    .auto{flex-direction:column;align-items:stretch;gap:10px;padding:12px 14px}
+    .auto p{text-align:center}
+    .auto.off p{text-align:left}
+    .auto button{height:40px;font-size:14px}
   }
 </style>
 </head>
@@ -111,6 +123,10 @@
       </div>
       <p class="helper">浏览器询问「是否打开 WPS 协作」时，选允许即可。</p>
       <div id="hint" class="hint"><b>没有反应？</b>请确认已安装 WPS 协作，再点一次「打开 WPS 协作」；在微信等内置浏览器里，请先选「在浏览器中打开」。</div>
+      <div id="auto" class="auto">
+        <p id="automsg">此页面将在 <b id="autosec">30</b> 秒后自动关闭</p>
+        <button id="autocancel" type="button">取消自动关闭</button>
+      </div>
     </div>
     <aside class="side">
       <h2>三步打开会话</h2>
@@ -229,10 +245,61 @@
     return { kind: "客户端", title: "正在打开 WPS 协作…", id: "WPS 协作" };
   }
 
-  // Exposed for testing.
-  window.__wpsJump = { build: build, sanitize: sanitize, resolve: resolve };
-
   var $ = function (id) { return document.getElementById(id); };
+
+  // Auto-close countdown for the jump page. Only started once a valid target is shown.
+  var AUTO_CLOSE_SECONDS = 30;
+  var autoClose = (function () {
+    var state = "idle", timer = null, deadline = 0;
+    function setMessage(text, cls) {
+      $("autocancel").hidden = true;
+      $("auto").className = "auto " + cls;
+      $("automsg").setAttribute("role", "status");
+      $("automsg").textContent = text;
+    }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    function tick() {
+      var left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      $("autosec").textContent = String(left);
+      if (left > 0) return;
+      stop();
+      state = "closing";
+      window.close();
+      // If we are still running shortly after, the browser refused to close the tab.
+      setTimeout(function () {
+        if (state !== "closing" || window.closed) return;
+        state = "blocked";
+        setMessage("浏览器未允许自动关闭此页面，请手动关闭这个标签页。", "off");
+      }, 400);
+    }
+    function start(seconds) {
+      stop();
+      state = "counting";
+      deadline = Date.now() + (seconds || AUTO_CLOSE_SECONDS) * 1000;
+      $("auto").className = "auto";
+      $("autocancel").hidden = false;
+      $("autocancel").onclick = cancel;
+      var msg = $("automsg"), sec = document.createElement("b");
+      sec.id = "autosec";
+      msg.removeAttribute("role");
+      msg.textContent = "此页面将在 ";
+      msg.appendChild(sec);
+      msg.appendChild(document.createTextNode(" 秒后自动关闭"));
+      tick();
+      timer = setInterval(tick, 250);
+    }
+    function cancel() {
+      if (state !== "counting") return;
+      stop();
+      state = "cancelled";
+      setMessage("已取消自动关闭，此页面会一直保留，可随时手动关闭。", "off");
+    }
+    return { start: start, cancel: cancel, state: function () { return state; } };
+  })();
+
+  // Exposed for testing.
+  window.__wpsJump = { build: build, sanitize: sanitize, resolve: resolve, autoClose: autoClose };
+
   function copyText(s, btn, label) {
     var done = function () { btn.textContent = "已复制"; setTimeout(function () { btn.textContent = label; }, 1500); };
     (navigator.clipboard ? navigator.clipboard.writeText(s) : Promise.reject()).then(done, function () { prompt("复制：", s); });
@@ -253,6 +320,7 @@
     setTimeout(function () { location.href = r.target; }, 50);
     var t = setTimeout(function () { $("hint").style.display = "block"; }, 1500);
     document.addEventListener("visibilitychange", function () { if (document.hidden) clearTimeout(t); });
+    autoClose.start(AUTO_CLOSE_SECONDS);
   } else if (r.given) {
     $("bad").hidden = false;
     document.title = "链接无效 · WPS 协作";
